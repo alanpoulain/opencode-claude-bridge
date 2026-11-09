@@ -1981,7 +1981,7 @@ describe("OpenCode v2 plugin (setup)", () => {
     let closed = false;
     let submittedUrl = "";
     let resolveCode!: (code: string) => void;
-    const exchanged: Array<{ code: string; verifier: string; redirectUri?: string }> = [];
+    const exchanged: Array<{ code: string; verifier: string; redirectUri?: string; state?: string }> = [];
 
     const setup = createOpenCodeClaudeBridgeV2({
       getClaudeTokens: () => null,
@@ -2000,8 +2000,8 @@ describe("OpenCode v2 plugin (setup)", () => {
           closed = true;
         },
       }),
-      exchangeCodeForTokens: (code, verifier, redirectUri) => {
-        exchanged.push({ code, verifier, redirectUri });
+      exchangeCodeForTokens: (code, verifier, options) => {
+        exchanged.push({ code, verifier, ...options });
         return validTokens;
       },
       readCachedClaudePromptCache: () => null,
@@ -2020,7 +2020,7 @@ describe("OpenCode v2 plugin (setup)", () => {
     assert.equal(submittedUrl, "http://localhost:43210/callback?code=pasted-auth-code&state=s1");
     assert.equal(closed, true);
     assert.deepEqual(exchanged, [
-      { code: "pasted-auth-code", verifier: "v-pkce", redirectUri: "http://localhost:43210/callback" },
+      { code: "pasted-auth-code", verifier: "v-pkce", redirectUri: "http://localhost:43210/callback", state: "s1" },
     ]);
     assert.equal(cred.type, "oauth");
     assert.equal(cred.methodID, "oauth");
