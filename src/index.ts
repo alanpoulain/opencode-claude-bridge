@@ -14,6 +14,7 @@ import {
 } from "./oauth.js";
 import {
   getClaudeTokens,
+  getLastKeychainError,
   readClaudeCliTokens,
   writeBackClaudeCredentials,
 } from "./keychain.js";
@@ -642,6 +643,11 @@ async function fetchOAuthProfile(accessToken: string): Promise<OAuthProfile | nu
 
   oauthProfileCache.set(accessToken, pending);
   return pending;
+}
+
+/** Append why the Keychain was unusable, when that's the likely cause. */
+export function withKeychainHint(message: string, keychainError = getLastKeychainError()): string {
+  return keychainError ? `${message} (Claude CLI credentials: ${keychainError})` : message;
 }
 
 function bearerOf(request: Request): string | undefined {
@@ -1306,6 +1312,11 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
               }
             } catch {}
 
+            const keychainError = getLastKeychainError();
+            const keychainNote = keychainError
+              ? `Claude CLI credentials unavailable: ${keychainError}.\n\n`
+              : "";
+
             // 3. Localhost PKCE callback server with v2-native `mode: "auto"`
             // and `submit` paste support (for SSH/remote environments).
             // OpenCode's client handles opening `url`, so we do NOT invoke
@@ -1336,8 +1347,7 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
               })();
               return {
                 url: server.url,
-                instructions:
-                  "Complete authorization in your browser. If the redirect cannot reach this machine, paste the full redirect URL from your browser's address bar.",
+                instructions: `${keychainNote}Complete authorization in your browser. If the redirect cannot reach this machine, paste the full redirect URL from your browser's address bar.`,
                 mode: "auto",
                 callback,
                 submit: async (redirect: string) => {
@@ -1350,7 +1360,7 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
             const { url, verifier, state: oauthState } = createAuthReq();
             return {
               url,
-              instructions: `After authorizing in your browser, paste the authorization code below:\n${url}`,
+              instructions: `${keychainNote}After authorizing in your browser, paste the authorization code below:\n${url}`,
               mode: "code",
               callback: async (rawInput: string) => {
                 const trimmed = rawInput.trim();
@@ -1384,10 +1394,17 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
             // cross-process lock. Never refresh outside this callback — Claude
             // refresh tokens are single-use; spending the CLI's token writes
             // the rotation back.
-            const fresh = runLayeredRefresh(credential);
+            let fresh: OAuthTokens | null;
+            try {
+              fresh = runLayeredRefresh(credential);
+            } catch (err) {
+              throw new Error(withKeychainHint(err instanceof Error ? err.message : String(err)));
+            }
             if (!fresh) {
               throw new Error(
-                "All Claude OAuth refresh layers failed. Run `claude login` or reconnect 'Claude Pro / Max (OAuth)'.",
+                withKeychainHint(
+                  "All Claude OAuth refresh layers failed. Run `claude login` or reconnect 'Claude Pro / Max (OAuth)'.",
+                ),
               );
             }
             return toOAuthCredential(fresh);
@@ -1480,6 +1497,7 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
             headers.set("user-agent", getUserAgent());
             headers.set("x-app", "cli");
             headers.set("x-claude-code-session-id", sessionId);
+            headers.set("x-client-request-id", randomUUID());
             headers.set("anthropic-version", ANTHROPIC_VERSION);
             headers.set("anthropic-dangerous-direct-browser-access", "true");
             for (const [k, v] of Object.entries(STAINLESS_HEADERS)) headers.set(k, v);
