@@ -15,6 +15,9 @@
   (`writeBackClaudeCredentials`, compare-and-swap on the spent token) or the
   CLI is left holding a dead token. The macOS Keychain write goes through
   `security -i` on stdin (`-X` hex) so the secret never appears in argv.
+- Prompt-cache markers are capped at 4 by `applyCacheBreakpoints` (last
+  system block always marked, earliest markers dropped first) — never strip
+  them wholesale, which silently disables caching.
 - `TOOL_NAME_MAP` (OpenCode → Claude) is the single source of truth for tool
   names; `INBOUND_TOOL_NAME_MAP` is derived from it.
 - Only OpenCode ≥ 2.2 tool schemas are supported: read/write/edit take `path`
