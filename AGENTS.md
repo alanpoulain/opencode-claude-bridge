@@ -18,6 +18,12 @@
 - Prompt-cache markers are capped at 4 by `applyCacheBreakpoints` (last
   system block always marked, earliest markers dropped first) — never strip
   them wholesale, which silently disables caching.
+- The outbound system prompt mirrors Claude Code's layout (`tys` in the
+  2.1.319 binary): billing header (no cache), identity line as its own block
+  (cached), then everything else joined with `"\n"` in one block (cached).
+  `collapseSystemBlocks` builds it; `applyCacheBreakpoints` pins markers on
+  the identity and final blocks. To re-check against a new binary, run
+  `strings -n 8` on it and search for `__SYSTEM_PROMPT_STATIC_BREAKPOINT__`.
 - `TOOL_NAME_MAP` (OpenCode → Claude) is the single source of truth for tool
   names; `INBOUND_TOOL_NAME_MAP` is derived from it.
 - Only OpenCode ≥ 2.2 tool schemas are supported: read/write/edit take `path`

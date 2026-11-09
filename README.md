@@ -61,7 +61,7 @@ Every outbound OAuth request is rewritten to match what Claude Code sends on the
 
 - **Headers** — `user-agent`, `anthropic-beta` (merges required Claude Code/OAuth flags with any incoming SDK beta flags), `anthropic-version`, `x-stainless-*`, `x-claude-code-session-id`, and billing metadata (`cc_version`, `cc_entrypoint`, `cch`).
 - **Body fields** — `thinking` (with effort and `clear_thinking`), `context_management`, `output_config`, `metadata` (session ID, billing info), user-tail normalization (strips continuation nudges and ensures requests end on a user turn), tail `cache_control` breakpoint preservation, and `?beta=true` URL parameter.
-- **System prompt** — Claude Code's real system prompt is captured via the validator and cached at `~/.cache/opencode-claude-bridge/claude-system-prompt.json`. The bridge places it right after the billing header on every request, followed by OpenCode's own system prompt (so AGENTS.md, environment info and skills are preserved).
+- **System prompt** — Claude Code's real system prompt is captured via the validator and cached at `~/.cache/opencode-claude-bridge/claude-system-prompt.json`. The bridge places it right after the billing header on every request, followed by OpenCode's own system prompt (so AGENTS.md, environment info and skills are preserved). Like Claude Code, the request carries three system blocks: the billing header, the identity line, and the rest of the prompt joined into one block.
 - **MCP tool prefixing** — OpenCode's MCP tools are prefixed with `mcp_` to match Claude Code's convention.
 
 ### Tool wire-matching (v1.9.0)
