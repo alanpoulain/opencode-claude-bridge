@@ -12,7 +12,12 @@ import {
   startOAuthCallbackServer,
   type OAuthTokens,
 } from "./oauth.js";
-import { getClaudeTokens, readClaudeCredentials } from "./keychain.js";
+import {
+  getClaudeTokens,
+  readClaudeCliTokens,
+  writeBackClaudeCredentials,
+} from "./keychain.js";
+import type { ClaudeCliTokens, CredentialSource } from "./keychain.js";
 import {
   BETA_FLAGS,
   OAUTH_BETA_FLAG,
@@ -337,60 +342,73 @@ async function logApiErrorResponse(response: Response, requestUrl: string): Prom
   }
 }
 
+export type RefreshDeps = {
+  /** Claude CLI tokens regardless of expiry, with their store. */
+  readCli: () => ClaudeCliTokens | null;
+  refresh: (refreshToken: string) => OAuthTokens;
+  /** Compare-and-swap write-back; true when the store holds the fresh tokens. */
+  writeBack: (source: CredentialSource, spentRefreshToken: string, fresh: OAuthTokens) => boolean;
+  warn?: (message: string) => void;
+};
+
 /**
- * Layered token refresh WITHOUT persistence: valid keychain access → stored
- * refresh token → CLI refresh token. Returns the fresh token set, or null when
- * no layer produced one. Throws with the last error detail when a refresh was
- * attempted and failed. Persistence is the caller's job: the integration
- * `refresh` callback returns the tokens so opencode itself persists them.
+ * Layered token refresh: valid Claude CLI access token → stored refresh token
+ * → CLI refresh token. Returns the fresh token set, or null when no layer was
+ * available; throws the last error when every attempted refresh failed.
+ *
+ * Claude refresh tokens are single-use, and a credential imported from the
+ * CLI shares its refresh token with it. Whenever the token spent is the CLI's,
+ * the rotation is written back to the CLI store (compare-and-swap on the spent
+ * token) so the CLI isn't left holding a dead token. OpenCode persists the
+ * returned tokens itself.
  */
-function refreshTokensLayered(
+export function refreshCredentialLayered(
   auth: { refresh?: string },
-): { access: string; refresh: string; expires: number } | null {
-  type Tokens = { access: string; refresh: string; expires: number };
-  let fresh: Tokens | null = null;
-  const errors: string[] = [];
-  const attemptedRefreshTokens = new Set<string>();
-
-  const tryRefresh = (refreshToken: string | undefined): Tokens | null => {
-    if (!refreshToken || attemptedRefreshTokens.has(refreshToken)) return null;
-    attemptedRefreshTokens.add(refreshToken);
-    return refreshTokens(refreshToken);
-  };
-
-  // Layer 1: Claude CLI keychain, but only if the access token is already
-  // valid. Expired keychain refresh tokens are often stale after re-login, so
-  // do not try them before OpenCode's own stored OAuth refresh token.
-  try {
-    const kt = getClaudeTokens({ refreshExpired: false });
-    if (kt && kt.expires > Date.now() + 60_000) fresh = kt;
-  } catch (err) {
-    errors.push(String(err));
-  }
-
-  // Layer 2: Stored refresh token
-  if (!fresh && auth.refresh) {
-    try { fresh = tryRefresh(auth.refresh); }
-    catch (err) { errors.push(String(err)); }
-  }
-
-  // Layer 3: CLI refresh token, only if it differs from tokens already tried.
-  if (!fresh) {
+  deps: RefreshDeps,
+): OAuthTokens | null {
+  const strip = (t: ClaudeCliTokens): OAuthTokens => ({
+    access: t.access,
+    refresh: t.refresh,
+    expires: t.expires,
+  });
+  const readCli = (): ClaudeCliTokens | null => {
     try {
-      const creds = readClaudeCredentials();
-      if (creds?.claudeAiOauth?.refreshToken)
-        fresh = tryRefresh(creds.claudeAiOauth.refreshToken);
+      return deps.readCli();
+    } catch {
+      return null;
+    }
+  };
+  // Not a type guard: narrowing on it would turn the invalid branch into `never`.
+  const isValid = (t: OAuthTokens | null): boolean => !!t && t.expires > Date.now() + 60_000;
+
+  // Layer 1: the CLI already holds a valid access token — adopt it, no network.
+  const cli = readCli();
+  if (cli && isValid(cli)) return strip(cli);
+
+  // Layers 2 and 3: stored refresh token, then the CLI's if it differs.
+  const candidates = [...new Set([auth.refresh, cli?.refresh].filter((t): t is string => !!t))];
+  const errors: string[] = [];
+  for (const token of candidates) {
+    let fresh: OAuthTokens;
+    try {
+      fresh = deps.refresh(token);
     } catch (err) {
       errors.push(String(err));
+      // The CLI or another OpenCode may have just rotated this token; adopt
+      // its result rather than failing.
+      const again = readCli();
+      if (again && isValid(again) && again.refresh !== token) return strip(again);
+      continue;
     }
+    if (cli && token === cli.refresh && !deps.writeBack(cli.source, token, fresh)) {
+      deps.warn?.(
+        "[opencode-claude-bridge] Refreshed the Claude CLI's token but could not write it back; the Claude CLI may need `claude login`.",
+      );
+    }
+    return fresh;
   }
 
-  if (fresh) return fresh;
-
-  if (errors.length > 0) {
-    throw new Error(errors[errors.length - 1]);
-  }
-
+  if (errors.length > 0) throw new Error(errors[errors.length - 1]);
   return null;
 }
 
@@ -992,7 +1010,7 @@ export type V2PluginContext = {
 
 export type V2BridgeDeps = {
   getClaudeTokens?: typeof getClaudeTokens;
-  refreshTokensLayered?: typeof refreshTokensLayered;
+  refreshTokensLayered?: (auth: { refresh?: string }) => OAuthTokens | null;
   startOAuthCallbackServer?: typeof startOAuthCallbackServer;
   createAuthorizationRequest?: typeof createAuthorizationRequest;
   exchangeCodeForTokens?: typeof exchangeCodeForTokens;
@@ -1005,7 +1023,15 @@ const V2_SYSTEM_HOOKS = ["context", "compaction", "generate", "title"] as const;
 
 export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
   const readTokens = deps.getClaudeTokens ?? getClaudeTokens;
-  const runLayeredRefresh = deps.refreshTokensLayered ?? refreshTokensLayered;
+  const runLayeredRefresh =
+    deps.refreshTokensLayered ??
+    ((auth: { refresh?: string }) =>
+      refreshCredentialLayered(auth, {
+        readCli: readClaudeCliTokens,
+        refresh: refreshTokens,
+        writeBack: writeBackClaudeCredentials,
+        warn: (message) => console.error(message),
+      }));
   const startCallback = deps.startOAuthCallbackServer ?? startOAuthCallbackServer;
   const createAuthReq = deps.createAuthorizationRequest ?? createAuthorizationRequest;
   const exchangeCode = deps.exchangeCodeForTokens ?? exchangeCodeForTokens;
@@ -1115,7 +1141,7 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
       // Fallback when no connection or API key exists at all: read valid
       // non-expired Claude CLI keychain tokens without rotating refresh tokens.
       try {
-        const tokens = readTokens({ refreshExpired: false });
+        const tokens = readTokens();
         if (tokens?.access && tokens.expires > Date.now()) return tokens.access;
       } catch {}
       return null;
@@ -1144,7 +1170,7 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
 
             // 2. Interactive fast-path: auto-bootstrap from Claude CLI keychain
             try {
-              const tokens = readTokens({ refreshExpired: false });
+              const tokens = readTokens();
               if (tokens) {
                 return {
                   url: "",
@@ -1232,7 +1258,8 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
             // Layered refresh (keychain → stored → CLI). MUST return a promise:
             // opencode awaits it and persists the resolved credential under a
             // cross-process lock. Never refresh outside this callback — Claude
-            // refresh tokens are single-use.
+            // refresh tokens are single-use; spending the CLI's token writes
+            // the rotation back.
             const fresh = runLayeredRefresh(credential);
             if (!fresh) {
               throw new Error(
@@ -1255,7 +1282,7 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
       try {
         const existing = await ctx.integration.connection.active("anthropic");
         if (!existing) {
-          const tokens = readTokens({ refreshExpired: false });
+          const tokens = readTokens();
           if (tokens) {
             bootstrapTokens = tokens;
             try {
