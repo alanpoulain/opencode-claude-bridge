@@ -24,6 +24,7 @@ import {
   buildTokenCurlArgs,
   extractOAuthErrorDetail,
   parseOAuthRedirect,
+  parseTokenResponse,
   refreshTokens,
   startOAuthCallbackServer,
   type OAuthTokens,
@@ -2389,6 +2390,45 @@ describe("http hooks: per-request OAuth tracking", () => {
     });
   });
 });
+
+describe("parseTokenResponse", () => {
+  const ok = (data: Record<string, unknown>) => JSON.stringify(data);
+
+  it("keeps the current refresh token when the endpoint doesn't rotate it", () => {
+    const tokens = parseTokenResponse(200, ok({ access_token: "a", expires_in: 3600 }), "Token refresh", "old-r");
+    assert.equal(tokens.refresh, "old-r");
+  });
+
+  it("prefers a rotated refresh token", () => {
+    const tokens = parseTokenResponse(
+      200,
+      ok({ access_token: "a", refresh_token: "new-r", expires_in: 3600 }),
+      "Token refresh",
+      "old-r",
+    );
+    assert.equal(tokens.refresh, "new-r");
+  });
+
+  it("returns an integer expiry", () => {
+    const tokens = parseTokenResponse(200, ok({ access_token: "a", refresh_token: "r", expires_in: 0.0005 }), "x");
+    assert.ok(Number.isInteger(tokens.expires));
+  });
+
+  it("rejects a response without an access token", () => {
+    assert.throws(
+      () => parseTokenResponse(200, ok({ refresh_token: "r", expires_in: 3600 }), "Token refresh"),
+      /no access_token/,
+    );
+  });
+
+  it("rejects a response without any refresh token", () => {
+    assert.throws(
+      () => parseTokenResponse(200, ok({ access_token: "a", expires_in: 3600 }), "Token exchange"),
+      /no refresh_token/,
+    );
+  });
+});
+
 
 
 describe("selectClaudeCredentials", () => {
