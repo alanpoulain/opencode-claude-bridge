@@ -1047,7 +1047,7 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
       methodID: "oauth",
       access: tokens.access,
       refresh: tokens.refresh,
-      expires: tokens.expires,
+      expires: Math.trunc(tokens.expires),
     });
 
     /**
