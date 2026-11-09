@@ -1035,9 +1035,11 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
     // `oauth.connect` never spawns a callback server or opens a browser.
     let bootstrapTokens: OAuthTokens | null = null;
 
-    // Per-request inbound tool-name map, computed during the request rewrite.
-    // Keyed weakly on the rewritten Request (which the response event carries),
-    // so concurrent OAuth and API-key requests never race on shared state.
+    // Per-request inbound tool-name map, computed during the request rewrite
+    // (differs from the static map when Claude schemas were injected). Keyed
+    // weakly on the rewritten Request, which the response event carries.
+    // Presence in this map is also what marks a request as OAuth-rewritten,
+    // so concurrent API-key traffic can't flip a shared flag.
     const inboundMaps = new WeakMap<Request, Record<string, string>>();
 
     const toOAuthCredential = (tokens: OAuthTokens): OAuthCredential => ({
@@ -1387,7 +1389,13 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
       await ctx.session.hook(
         "http.response",
         async (event: { request: Request; response: Response }) => {
-          const inboundToolNameMap = inboundMaps.get(event.request);
+          // Fallback to our session header covers another plugin replacing the
+          // rewritten Request object after us.
+          const inboundToolNameMap =
+            inboundMaps.get(event.request) ??
+            (event.request.headers.get("x-claude-code-session-id") === state.sessionId
+              ? INBOUND_TOOL_NAME_MAP
+              : undefined);
           if (!inboundToolNameMap) return; // Not OAuth-rewritten — passthrough
           if (!event.response.ok) {
             await logApiErrorResponse(event.response, event.request.url);
