@@ -11,9 +11,9 @@ import {
   AUTHORIZE_URL,
   MANUAL_REDIRECT_URL,
   SCOPES,
-  USER_AGENT,
 } from "./constants.js";
 import { RETRYABLE_STATUSES, getTokenRetryDelayMs } from "./retry.js";
+import { getUserAgent } from "./cli-version.js";
 
 /** Write debug info for token endpoint requests/responses to a file. */
 function logTokenDebug(label: string, data: string): void {
@@ -118,7 +118,7 @@ export function buildTokenCurlArgs(payload: string): string[] {
     "-H",
     "Content-Type: application/x-www-form-urlencoded",
     "-H",
-    `User-Agent: ${USER_AGENT}`,
+    `User-Agent: ${getUserAgent()}`,
     "-d",
     payload,
   ];
