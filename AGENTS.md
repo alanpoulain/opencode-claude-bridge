@@ -24,6 +24,13 @@
   `collapseSystemBlocks` builds it; `applyCacheBreakpoints` pins markers on
   the identity and final blocks. To re-check against a new binary, run
   `strings -n 8` on it and search for `__SYSTEM_PROMPT_STATIC_BREAKPOINT__`.
+- `normalizeSystemBlocks` rewrites `opencode` → `claude` even inside paths
+  (`/tmp/opencode` → `/tmp/opencode`), and those paths don't exist. Every path
+  it alters is recorded in a session `PathMap` (`src/path-rewrite.ts`):
+  tool inputs from the model are restored to real paths in the SSE
+  translation, and tool inputs replayed in the history get the rewrite again
+  so the model stays consistent. Only the cached-prompt-less path calls
+  `normalizeSystemBlocks`; `mergeSystemBlocks` doesn't rewrite.
 - `TOOL_NAME_MAP` (OpenCode → Claude) is the single source of truth for tool
   names; `INBOUND_TOOL_NAME_MAP` is derived from it.
 - Only OpenCode ≥ 2.2 tool schemas are supported: read/write/edit take `path`
