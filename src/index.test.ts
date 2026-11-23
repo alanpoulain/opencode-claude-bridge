@@ -52,6 +52,7 @@ import {
   getInboundToolNameMapForActiveOpenCodeTools,
   isAnthropicApiUrl,
   mapOutboundToolName,
+  normalizeSystemBlocks,
   applyCacheBreakpoints,
   collapseSystemBlocks,
   mergeSystemBlocks,
@@ -70,6 +71,12 @@ import {
 import { createSseProcessor, parseSseEvent, buildSseEvent } from "./stream.js";
 import { BETA_FLAGS, OAUTH_BETA_FLAG } from "./constants.js";
 import { getTokenRetryDelayMs } from "./retry.js";
+import {
+  applyRewrittenPaths,
+  collectRewrittenPaths,
+  mapStrings,
+  restoreRewrittenPaths,
+} from "./path-rewrite.js";
 import { fetchCliVersion, parseDistTagsVersion } from "./cli-version.js";
 
 const CLAUDE_PREFIX = "You are a Claude agent, built on Anthropic's Claude Agent SDK.";
@@ -3091,5 +3098,60 @@ describe("plain-string system prompt", () => {
     assert.equal(toSystemBlocks(blocks), blocks);
     assert.deepEqual(toSystemBlocks(undefined), []);
     assert.deepEqual(toSystemBlocks(""), []);
+  });
+});
+
+describe("rewritten system-prompt paths", () => {
+  const prompt = [
+    "Prefer /tmp/opencode over generic system temporary directories such as /tmp; it is pre-created.",
+    "Instructions from: /home/me/.config/opencode/AGENTS.md",
+    "Working directory: /home/me/workspace/opencode-claude-bridge",
+    "Not a path: opencode is great.",
+  ].join("\n");
+
+  const collect = () => collectRewrittenPaths(prompt);
+
+  it("records every path altered by the rewrite", () => {
+    assert.deepEqual(
+      [...collect()],
+      [
+        ["/tmp/claude", "/tmp/opencode"],
+        ["/home/me/.claude/AGENTS.md", "/home/me/.config/opencode/AGENTS.md"],
+        ["/home/me/workspace/claude-claude-bridge", "/home/me/workspace/opencode-claude-bridge"],
+      ],
+    );
+  });
+
+  it("collects the map while normalizing system blocks", () => {
+    const pathMap = new Map();
+    const [block] = normalizeSystemBlocks([{ type: "text", text: prompt }], pathMap);
+    assert.match(block.text!, /Prefer \/tmp\/claude over/);
+    assert.equal(pathMap.get("/tmp/claude"), "/tmp/opencode");
+  });
+
+  it("restores real paths in tool arguments, including nested ones", () => {
+    assert.equal(
+      restoreRewrittenPaths('{"command":"cat > /tmp/claude/mr.md && ls /tmp/claude"}', collect()),
+      '{"command":"cat > /tmp/opencode/mr.md && ls /tmp/opencode"}',
+    );
+    assert.equal(
+      restoreRewrittenPaths('{"path":"/home/me/.claude/AGENTS.md"}', collect()),
+      '{"path":"/home/me/.config/opencode/AGENTS.md"}',
+    );
+  });
+
+  it("only restores at path boundaries", () => {
+    const text = "/tmp/claudex /var/tmp/claude /tmp/claude.txt /home/me/.claude/.credentials.json";
+    assert.equal(restoreRewrittenPaths(text, collect()), text);
+  });
+
+  it("applies the rewrite to replayed tool inputs, inverse of the restore", () => {
+    const input = { path: "/tmp/opencode/mr.md", todos: [{ content: "see /tmp/opencode" }] };
+    const rewritten = mapStrings(input, (text) => applyRewrittenPaths(text, collect()));
+    assert.deepEqual(rewritten, { path: "/tmp/claude/mr.md", todos: [{ content: "see /tmp/claude" }] });
+    assert.deepEqual(
+      mapStrings(rewritten, (text) => restoreRewrittenPaths(text, collect())),
+      input,
+    );
   });
 });

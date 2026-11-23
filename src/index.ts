@@ -46,6 +46,14 @@ import {
 } from "./claude-tools.js";
 import type { ToolDefinition } from "./claude-tools.js";
 import { createSseProcessor } from "./stream.js";
+import {
+  applyRewrittenPaths,
+  collectRewrittenPaths,
+  mapStrings,
+  restoreRewrittenPaths,
+  rewriteOpencodeText,
+} from "./path-rewrite.js";
+import type { PathMap } from "./path-rewrite.js";
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -593,19 +601,20 @@ export function stripAssistantPrefillForClaude(
   return result;
 }
 
-function normalizeSystemBlocks(
+/**
+ * Rewrite OpenCode mentions to Claude Code. Every path the rewrite alters is
+ * recorded in `pathMap` so tool inputs can be translated back to real paths.
+ */
+export function normalizeSystemBlocks(
   system: Array<{ type?: string; text?: string }>,
+  pathMap: PathMap = new Map(),
 ): Array<{ type?: string; text?: string }> {
   return system.map((item) => {
     if (item.type === "text" && item.text) {
+      collectRewrittenPaths(item.text, pathMap);
       return {
         ...item,
-        text: deduplicatePrefix(
-          item.text
-            .replace(/OpenCode/g, "Claude Code")
-            .replace(/\/\.config\/opencode/g, "/.claude")
-            .replace(/opencode/gi, "claude"),
-        ),
+        text: deduplicatePrefix(rewriteOpencodeText(item.text)),
       };
     }
     return item;
@@ -827,10 +836,11 @@ export function applyThinkingConfig(parsed: any): boolean {
  * prompt shaping, Claude tool schemas, and outbound tool-name/argument
  * translation. Returns the inbound tool-name map to use when translating the
  * response (differs from the static map when Claude schemas were injected).
+ * Paths altered by the system-prompt rewrite are added to `opts.pathMap`.
  */
 async function transformClaudeRequestBody(
   parsed: any,
-  opts: AnthropicRequestState & { requestUrl: string; accessToken: string },
+  opts: AnthropicRequestState & { requestUrl: string; accessToken: string; pathMap: PathMap },
 ): Promise<{ inboundToolNameMap: Record<string, string> }> {
   let inboundToolNameMap = INBOUND_TOOL_NAME_MAP;
 
@@ -901,7 +911,7 @@ async function transformClaudeRequestBody(
     parsed.system = mergeSystemBlocks(billingHeader, rewritten, parsed.system);
   } else if (parsed.system && Array.isArray(parsed.system)) {
     // Otherwise keep the existing prompt but shape it closer to Claude Code.
-    parsed.system = normalizeSystemBlocks(parsed.system);
+    parsed.system = normalizeSystemBlocks(parsed.system, opts.pathMap);
   }
   parsed.system = collapseSystemBlocks(parsed.system);
   // Keep OpenCode's default tool schemas for non-Claude targets.
@@ -941,7 +951,10 @@ async function transformClaudeRequestBody(
           if (block.input && typeof block.input === "object") {
             block.input = translateArgsOpencodeToClaude(
               block.name,
-              block.input as Record<string, unknown>,
+              mapStrings(block.input, (text) => applyRewrittenPaths(text, opts.pathMap)) as Record<
+                string,
+                unknown
+              >,
             );
           }
         }
@@ -965,6 +978,7 @@ async function transformClaudeRequestBody(
 function wrapAnthropicResponseWithSse(
   response: Response,
   inboundToolNameMap: Record<string, string>,
+  pathMap: PathMap,
 ): Response {
   if (!response.body) return response;
 
@@ -974,7 +988,8 @@ function wrapAnthropicResponseWithSse(
 
   const processor = createSseProcessor({
     inboundToolNameMap,
-    translateToolArgs: translateToolArgsJsonString,
+    translateToolArgs: (json, toolName) =>
+      restoreRewrittenPaths(translateToolArgsJsonString(json, toolName), pathMap),
   });
 
   return new Response(
@@ -1231,6 +1246,9 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
     // refresh, so later requests swap it up front instead of paying a 401 +
     // retry each time.
     const revokedTokens = new Set<string>();
+    // Paths altered by the system-prompt rewrite, accumulated for the session
+    // (entries are deterministic, so concurrent requests can share it).
+    const pathMap: PathMap = new Map();
 
     const toOAuthCredential = (tokens: OAuthTokens): OAuthCredential => ({
       type: "oauth",
@@ -1565,6 +1583,7 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
                   ...state,
                   requestUrl: request.url,
                   accessToken: "", // profile already populated above via injectable getProfile
+                  pathMap,
                 });
                 inboundToolNameMap = result.inboundToolNameMap;
                 body = JSON.stringify(parsed);
@@ -1620,7 +1639,7 @@ export function createOpenCodeClaudeBridgeV2(deps: V2BridgeDeps = {}) {
             await logApiErrorResponse(event.response, event.request.url);
           }
           try {
-            event.response = wrapAnthropicResponseWithSse(event.response, inboundToolNameMap);
+            event.response = wrapAnthropicResponseWithSse(event.response, inboundToolNameMap, pathMap);
           } catch (err) {
             console.error(`[opencode-claude-bridge] response wrap failed: ${err}`);
           }
