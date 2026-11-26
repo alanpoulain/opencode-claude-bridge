@@ -4,8 +4,6 @@ Use your Claude Pro/Max subscription in [OpenCode](https://opencode.ai). If you'
 
 ## Install
 
-### OpenCode v2 (recommended)
-
 Install via CLI:
 
 ```bash
@@ -20,24 +18,9 @@ Or add to `~/.config/opencode/opencode.json`:
 }
 ```
 
-### OpenCode v1 (1.18.29 – 1.x)
-
-Add to `~/.config/opencode/opencode.json`:
-
-```json
-{
-  "plugin": ["opencode-claude-bridge"]
-}
-```
-
-OpenCode auto-installs the plugin from npm on next launch.
-
 If you're logged into the Claude CLI (`claude login`), the plugin auto-syncs your credentials — just select an Anthropic model and start chatting. If not, you'll be prompted to authenticate via browser OAuth (or `/connect` → Anthropic) or enter an API key.
 
-**Upgrade:**
-
-- **OpenCode v2:** `opencode plugin update opencode-claude-bridge`
-- **OpenCode v1:** `cd ~/.cache/opencode && npm install opencode-claude-bridge@latest`
+**Upgrade:** `opencode plugin update opencode-claude-bridge`
 
 Then restart OpenCode.
 
@@ -49,20 +32,13 @@ git clone https://github.com/dotCipher/opencode-claude-bridge.git ~/opencode-cla
 cd ~/opencode-claude-bridge && npm install && npm run build
 ```
 
-Then reference the local path in your config:
+Then reference the local path in your config (must be the **directory**, not `dist/index.js`):
 
-- **OpenCode v2** (must be the **directory**, not `dist/index.js`):
-  ```json
-  {
-    "plugins": ["/Users/YOU/opencode-claude-bridge"]
-  }
-  ```
-- **OpenCode v1**:
-  ```json
-  {
-    "plugin": ["/Users/YOU/opencode-claude-bridge/dist/index.js"]
-  }
-  ```
+```json
+{
+  "plugins": ["/Users/YOU/opencode-claude-bridge"]
+}
+```
 </details>
 
 ## How the bridge works
@@ -169,36 +145,31 @@ The salt is hardcoded in Claude Code's source. This changes per conversation bec
 
 ### Retries and error log
 
-On OpenCode v1, rate-limited (429) and overloaded (529) responses are retried up to twice, waiting as long as `Retry-After` asks. A requested wait longer than 10 seconds is not absorbed inside the request: the response goes straight back to OpenCode, whose own retry loop shows the wait and can be cancelled. On OpenCode v2, OpenCode's native retry loop handles API response backoff; the OAuth token endpoint is retried on 429/529 across both v1 and v2.
+Rate-limited (429) and overloaded (529) API responses are left to OpenCode's native retry loop. The OAuth token endpoint is retried on 429/529, waiting as long as its `retry_after` asks (up to 10 seconds).
 
 Every failed OAuth API response handed back to OpenCode is written to stderr and appended, with its request id, to `~/.local/share/opencode/log/claude-bridge-api-errors.log` (under `$XDG_DATA_HOME` when set).
 
-## OpenCode v2 compatibility
+## OpenCode compatibility
 
-OpenCode 2.0 loads plugins through a new contract (`id` + `setup()`), and V1
-hooks never run there — older releases fail with *"Plugin must export a default
-definition with an id and an effect or setup function"*. This package supports
-both generations from a single entrypoint (`{ id, setup, server }`):
+This package targets OpenCode ≥ 2.0, which loads plugins through `id` +
+`setup()`.
 
-- **OpenCode ≥ 2.0** — uses `setup()`.
-  - Registers an OAuth method on the built-in `anthropic` integration with
-    keychain fast-path, browser PKCE (`mode: "auto"` + remote redirect-URL
-    paste with CSRF `state` verification), and layered refresh (keychain →
-    stored → CLI) persisted atomically by OpenCode.
-  - **Seamless sync:** when no Anthropic connection exists yet (neither a
-    stored credential nor `ANTHROPIC_API_KEY`) and you are logged into
-    `claude login`, the bridge automatically persists your keychain credential
-    on startup so Anthropic models appear immediately without running `/connect`.
-    Existing API keys are never overridden.
-  - Rewrites OAuth requests and SSE tool-call responses through
-    provider-scoped `http.request` / `http.response` and system prompt
-    (`context`, `compaction`, `generate`, `title`) hooks. Requests to
-    non-Anthropic hosts or with API-key auth pass through untouched.
-  - No model injection: the v2 catalog already lists Claude models.
-  - No inline 429 token rotation: Claude refresh tokens are single-use, so
-    rotation is restricted to OpenCode's persisted integration `refresh`
-    callback; OpenCode's native retry policy handles 429 backoff.
-- **OpenCode 1.18.29 – 1.x** — uses the V1 `server()` implementation as before.
+- Registers an OAuth method on the built-in `anthropic` integration with
+  keychain fast-path, browser PKCE (`mode: "auto"` + remote redirect-URL
+  paste with CSRF `state` verification), and layered refresh (keychain →
+  stored → CLI) persisted atomically by OpenCode.
+- **Seamless sync:** when no Anthropic connection exists yet (neither a
+  stored credential nor `ANTHROPIC_API_KEY`) and you are logged into
+  `claude login`, the bridge automatically persists your keychain credential
+  on startup so Anthropic models appear immediately without running `/connect`.
+  Existing API keys are never overridden.
+- Rewrites OAuth requests and SSE tool-call responses through
+  provider-scoped `http.request` / `http.response` and system prompt
+  (`context`, `compaction`, `generate`, `title`) hooks. Requests to
+  non-Anthropic hosts or with API-key auth pass through untouched.
+- No model injection: the catalog already lists Claude models, and a stored
+  OAuth credential activates the provider. Reconnect via `/connect` →
+  Anthropic if needed.
 
 > **Note on OpenCode v2's built-in Claude Agent provider:** OpenCode v2 also
 > ships a native `claude-agent` provider that shells out to the local `claude`
@@ -206,12 +177,14 @@ both generations from a single entrypoint (`{ id, setup, server }`):
 > OpenCode's native `anthropic` provider with Claude Code wire parity, tool
 > schema & SSE translation, and seamless coexistence with API-key configs.
 
-OpenCode < 1.18.29 is not supported by `main` (the `{ id, server }` entrypoint
-shape requires 1.18.29); use the 1.10.x releases there.
+Older OpenCode versions are no longer supported by `main`:
+
+- **OpenCode 1.18 – 1.x** — use the 1.11.x releases.
+- **OpenCode < 1.18** — use the 1.10.x releases.
 
 ## Requirements
 
-- [OpenCode](https://opencode.ai) v1.18.29+ (v2 supported)
+- [OpenCode](https://opencode.ai) v2.0+
 - For OAuth: [Claude CLI](https://docs.anthropic.com/en/docs/claude-code) installed and logged in (`claude login`)
 - macOS (Keychain) or Linux (`~/.claude/.credentials.json` fallback)
 - For API key: just configure a `provider` with `apiKey` in your OpenCode config as usual
@@ -285,13 +258,13 @@ Key things that have changed across versions:
 
 ```
 src/
-  index.ts          — Main plugin entry point (dual v1 server() + v2 setup()):
+  index.ts          — Main plugin entry point (setup()):
                       OAuth integration, request/response rewriting, system prompt
                       shaping, and API error logging
   claude-tools.ts   — Claude Code tool definitions, fingerprint computation,
                       and bidirectional parameter translation maps
   stream.ts         — Stateful SSE frame processor for inbound tool_use translation
-  retry.ts          — Retry policy for 429/529 API and token-endpoint responses
+  retry.ts          — Retry policy for 429/529 token-endpoint responses
   constants.ts      — Version strings, URLs, env overrides, header values
   keychain.ts       — macOS Keychain & ~/.claude/.credentials.json token lookup
   oauth.ts          — OAuth PKCE flow with CSRF-protected local callback server

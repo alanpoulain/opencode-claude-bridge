@@ -47,13 +47,7 @@ import {
 } from "./index.js";
 import { createSseProcessor, parseSseEvent, buildSseEvent } from "./stream.js";
 import { BETA_FLAGS, OAUTH_BETA_FLAG } from "./constants.js";
-import {
-  MAX_RETRY_DELAY_MS,
-  getResponseRetryDelayMs,
-  getTokenRetryDelayMs,
-  parseRetryAfterMs,
-  waitForRetry,
-} from "./retry.js";
+import { getTokenRetryDelayMs } from "./retry.js";
 
 describe("Anthropic beta headers", () => {
   it("preserves SDK beta flags alongside the bridge requirements", () => {
@@ -1379,14 +1373,11 @@ describe("rewriteSystemBlocksForModel", () => {
 });
 
 describe("plugin module shape", () => {
-  it("default-exports { id, setup, server } so opencode's loader recognises it", () => {
+  it("default-exports { id, setup } so opencode's loader recognises it", () => {
     // A bare function default export sends opencode down its legacy path, where
     // it calls every named export of this module as a plugin factory — which
     // crashes on the helpers above and takes the whole plugin down with it.
-    // `server` keeps the V1 implementation on opencode >= 1.18; `setup` adds
-    // opencode >= 2, which ignores `server` and never runs V1 hooks.
     assert.equal(typeof pluginModule, "object");
-    assert.equal(typeof pluginModule.server, "function");
     assert.equal(typeof pluginModule.setup, "function");
   });
 
@@ -2096,119 +2087,6 @@ describe("OpenCode v2 plugin (setup)", () => {
   });
 });
 
-describe("OpenCode v1 plugin (server)", () => {
-  it("system transform prefixes anthropic system prompts and ignores other providers", async () => {
-    const v1 = await pluginModule.server({
-      client: { auth: { set: async () => {} } },
-    });
-    const transform = v1["experimental.chat.system.transform"];
-
-    const nonAnthropic = { system: ["Keep untouched"] };
-    transform({ model: { providerID: "openai" } }, nonAnthropic);
-    assert.deepEqual(nonAnthropic.system, ["Keep untouched"]);
-
-    const anthropic = { system: ["Base prompt"] };
-    transform({ model: { providerID: "anthropic" } }, anthropic);
-    assert.ok(anthropic.system[0].startsWith("You are a Claude agent, built on Anthropic's Claude Agent SDK.\n\nBase prompt"));
-
-    // Idempotent
-    transform({ model: { providerID: "anthropic" } }, anthropic);
-    assert.equal(anthropic.system[0].match(/Claude Agent SDK/g)?.length, 1);
-  });
-
-  it("auth.loader passes through API-key auth without installing a custom fetch", async () => {
-    const savedApiKey = process.env.ANTHROPIC_API_KEY;
-    try {
-      const v1 = await pluginModule.server({
-        client: { auth: { set: async () => {} } },
-      });
-      const provider = { models: {} as Record<string, Record<string, unknown>> };
-      const result = await v1.auth.loader(
-        async () => ({ type: "apikey", access: "sk-ant-api03-v1-key" }),
-        provider,
-      );
-      assert.equal(result.fetch, undefined);
-      assert.equal(process.env.ANTHROPIC_API_KEY, "sk-ant-api03-v1-key");
-    } finally {
-      if (savedApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
-      else process.env.ANTHROPIC_API_KEY = savedApiKey;
-    }
-  });
-
-  it("auth.loader injects Claude models and rewrites OAuth fetch + SSE responses", async () => {
-    const savedApiKey = process.env.ANTHROPIC_API_KEY;
-    const savedFetch = globalThis.fetch;
-    try {
-      const v1 = await pluginModule.server({
-        client: { auth: { set: async () => {} } },
-      });
-
-      const provider = { models: {} as Record<string, Record<string, unknown>> };
-      const oauthAuth = {
-        type: "oauth",
-        access: "sk-ant-oat01-v1-token",
-        refresh: "sk-ant-ort01-v1-refresh",
-        expires: Date.now() + 3_600_000,
-      };
-      const loaderResult = await v1.auth.loader(async () => oauthAuth, provider);
-      assert.ok("claude-sonnet-4-6" in provider.models, "should inject ANTHROPIC_MODELS");
-      assert.equal(typeof loaderResult.fetch, "function");
-
-      let capturedUrl = "";
-      let capturedHeaders: Record<string, string> = {};
-      let capturedBody = "";
-      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-        if (url.includes("/api/oauth/profile")) {
-          return new Response(JSON.stringify({ account: { uuid: "v1-acct-uuid" } }), { status: 200 });
-        }
-        capturedUrl = url;
-        capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
-        capturedBody = String(init?.body ?? "");
-        const sse =
-          'event: content_block_start\n' +
-          'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"Read","input":{}}}\n\n' +
-          'event: content_block_delta\n' +
-          'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"file_path\\":\\"/tmp/v1.txt\\"}"}}\n\n' +
-          'event: content_block_stop\n' +
-          'data: {"type":"content_block_stop","index":0}\n\n';
-        return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
-      }) as typeof fetch;
-
-      const res = await loaderResult.fetch!("https://api.anthropic.com/messages", {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-api-key": "oauth-placeholder" },
-        body: JSON.stringify({
-          model: "claude-sonnet-4-6",
-          messages: [{ role: "user", content: "Hello" }],
-          tools: [
-            {
-              name: "read",
-              description: "Read file",
-              input_schema: { type: "object", properties: { filePath: { type: "string" } } },
-            },
-          ],
-        }),
-      });
-
-      assert.equal(capturedUrl, "https://api.anthropic.com/v1/messages?beta=true");
-      assert.equal(capturedHeaders["authorization"], "Bearer sk-ant-oat01-v1-token");
-      assert.equal(capturedHeaders["x-api-key"], undefined);
-      assert.ok(capturedHeaders["anthropic-beta"]?.includes("thinking-binding-controls-2026-08-01"));
-      const parsedOut = JSON.parse(capturedBody);
-      assert.equal(parsedOut.tools[0].name, "Read");
-
-      const text = await res.text();
-      assert.ok(text.includes('"name":"read"'));
-      assert.ok(text.includes("filePath"));
-    } finally {
-      globalThis.fetch = savedFetch;
-      if (savedApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
-      else process.env.ANTHROPIC_API_KEY = savedApiKey;
-    }
-  });
-});
-
 describe("selectClaudeCredentials", () => {
   const real = {
     claudeAiOauth: {
@@ -2239,30 +2117,6 @@ describe("selectClaudeCredentials", () => {
 });
 
 describe("retry policy", () => {
-  const now = Date.parse("2026-10-04T12:00:00Z");
-
-  it("reads Retry-After as delay seconds or as an HTTP date", () => {
-    assert.equal(parseRetryAfterMs("3", now), 3000);
-    assert.equal(parseRetryAfterMs("Sun, 04 Oct 2026 12:00:05 GMT", now), 5000);
-    assert.equal(parseRetryAfterMs("Sun, 04 Oct 2026 11:59:00 GMT", now), 0);
-    assert.equal(parseRetryAfterMs(null, now), null);
-    assert.equal(parseRetryAfterMs("", now), null);
-    assert.equal(parseRetryAfterMs("-1", now), null);
-    assert.equal(parseRetryAfterMs("soon", now), null);
-  });
-
-  it("waits as long as Retry-After asks, else backs off", () => {
-    assert.equal(getResponseRetryDelayMs(new Headers({ "retry-after": "4" }), 0, now), 4000);
-    assert.equal(getResponseRetryDelayMs(new Headers(), 0, now), 2000);
-    assert.equal(getResponseRetryDelayMs(new Headers(), 1, now), 4000);
-  });
-
-  it("refuses a wait longer than the bridge absorbs", () => {
-    const seconds = String(MAX_RETRY_DELAY_MS / 1000 + 1);
-    assert.equal(getResponseRetryDelayMs(new Headers({ "retry-after": seconds }), 0, now), null);
-    assert.equal(getResponseRetryDelayMs(new Headers({ "retry-after": "18000" }), 0, now), null);
-  });
-
   it("reads the token endpoint's retry_after from the body", () => {
     assert.equal(getTokenRetryDelayMs(529, '{"retry_after":2}', 0), 2000);
     assert.equal(getTokenRetryDelayMs(429, '{"error":{"retry_after":"3"}}', 0), 3000);
@@ -2273,147 +2127,6 @@ describe("retry policy", () => {
     assert.equal(getTokenRetryDelayMs(529, "not json", 0), 2000);
     assert.equal(getTokenRetryDelayMs(529, "{}", 3), 8000);
     assert.equal(getTokenRetryDelayMs(429, "{}", 1, 0.5), 2500);
-  });
-
-  it("ends a retry wait early when the request is aborted", async () => {
-    const controller = new AbortController();
-    const reason = new Error("aborted by caller");
-    const started = Date.now();
-    const wait = waitForRetry(5000, controller.signal);
-    controller.abort(reason);
-    await assert.rejects(wait, (err) => err === reason);
-    assert.ok(Date.now() - started < 1000);
-    await assert.rejects(waitForRetry(10, controller.signal), (err) => err === reason);
-  });
-});
-
-describe("bridge fetch wrapper", () => {
-  type Reply = { status: number; retryAfter?: string };
-
-  // Drives the plugin's real fetch wrapper against a stubbed network. Auth is a
-  // valid stored token, so no refresh (and no real token request) can happen;
-  // 429 cases only use waits the bridge refuses, which return before refreshing.
-  // HOME and XDG_DATA_HOME point at a scratch dir so the developer's own Claude
-  // CLI credentials and opencode log dir are never touched.
-  async function sendThroughBridge(
-    replies: Reply[],
-    signal?: AbortSignal,
-    requestBody: Record<string, unknown> = {
-      model: "claude-haiku-4-5",
-      max_tokens: 16,
-      messages: [{ role: "user", content: "hi" }],
-    },
-  ) {
-    const originalFetch = globalThis.fetch;
-    const originalEnv = {
-      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
-      HOME: process.env.HOME,
-      XDG_DATA_HOME: process.env.XDG_DATA_HOME,
-    };
-    const scratchDir = mkdtempSync(join(tmpdir(), "bridge-retry-test-"));
-    process.env.HOME = scratchDir;
-    process.env.XDG_DATA_HOME = join(scratchDir, "data");
-    const messageCalls: string[] = [];
-    const sentBodies: string[] = [];
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (!url.includes("/v1/messages")) return new Response("{}", { status: 404 });
-      messageCalls.push(url);
-      sentBodies.push(String(init?.body));
-      const reply = replies[Math.min(messageCalls.length - 1, replies.length - 1)];
-      const body = reply.status === 200
-        ? { type: "message" }
-        : { type: "error", error: { type: "api_error", message: `failure ${reply.status}` } };
-      const headers: Record<string, string> = { "request-id": `req_${messageCalls.length}` };
-      if (reply.retryAfter !== undefined) headers["retry-after"] = reply.retryAfter;
-      return new Response(JSON.stringify(body), { status: reply.status, headers });
-    }) as typeof fetch;
-
-    try {
-      const hooks = await pluginModule.server({ client: { auth: { set: async () => {} } } });
-      const loaded = await hooks.auth.loader(
-        async () => ({
-          type: "oauth",
-          access: "test-access",
-          refresh: "test-refresh",
-          expires: Date.now() + 3_600_000,
-        }),
-        { models: {} },
-      ) as { fetch: (input: string, init?: RequestInit) => Promise<Response> };
-      const response = await loaded.fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        body: JSON.stringify(requestBody),
-        signal,
-      });
-      const errorLogPath = join(scratchDir, "data", "opencode", "log", "claude-bridge-api-errors.log");
-      const errorLog = existsSync(errorLogPath) ? readFileSync(errorLogPath, "utf8") : "";
-      return { status: response.status, calls: messageCalls.length, sentBodies, errorLog };
-    } finally {
-      globalThis.fetch = originalFetch;
-      for (const [name, value] of Object.entries(originalEnv)) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-      rmSync(scratchDir, { recursive: true, force: true });
-    }
-  }
-
-  it("retries an overloaded response and returns the recovered one", async () => {
-    const { status, calls } = await sendThroughBridge([{ status: 529, retryAfter: "0" }, { status: 200 }]);
-    assert.deepEqual({ status, calls }, { status: 200, calls: 2 });
-  });
-
-  it("stops after two retries and returns the last overloaded response", async () => {
-    const { status, calls } = await sendThroughBridge([{ status: 529, retryAfter: "0" }]);
-    assert.deepEqual({ status, calls }, { status: 529, calls: 3 });
-  });
-
-  it("returns a long Retry-After at once instead of waiting inside the request", async () => {
-    const started = Date.now();
-    const { status, calls } = await sendThroughBridge([{ status: 429, retryAfter: "18000" }]);
-    assert.deepEqual({ status, calls }, { status: 429, calls: 1 });
-    assert.ok(Date.now() - started < 1000);
-  });
-
-  it("does not retry other errors", async () => {
-    const { status, calls } = await sendThroughBridge([{ status: 500 }]);
-    assert.deepEqual({ status, calls }, { status: 500, calls: 1 });
-  });
-
-  it("records the final failed response in the API error log", async () => {
-    const { status, errorLog } = await sendThroughBridge([{ status: 529, retryAfter: "0" }, { status: 500 }]);
-    assert.equal(status, 500);
-    // Only the response returned to opencode is logged, not the retried ones.
-    assert.match(errorLog, /status=500 url=https:\/\/api\.anthropic\.com\/v1\/messages\S* request-id=req_2/);
-    assert.match(errorLog, /response: .*failure 500/);
-    assert.doesNotMatch(errorLog, /status=529/);
-  });
-
-  it("logs nothing for a successful response", async () => {
-    const { errorLog } = await sendThroughBridge([{ status: 200 }]);
-    assert.equal(errorLog, "");
-  });
-
-  it("rewrites a request whose system prompt is a plain string", async () => {
-    const { status, sentBodies } = await sendThroughBridge([{ status: 200 }], undefined, {
-      model: "claude-haiku-4-5",
-      max_tokens: 16,
-      system: "Be brief.",
-      messages: [{ role: "user", content: "hi" }],
-    });
-    assert.equal(status, 200);
-    const system = JSON.parse(sentBodies[0]).system;
-    assert.ok(Array.isArray(system), "system must be sent as blocks");
-    assert.match(system[0].text, /^x-anthropic-billing-header:/);
-  });
-
-  it("gives up the retry wait when the request is aborted", async () => {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(new Error("cancelled")), 20);
-    await assert.rejects(
-      sendThroughBridge([{ status: 529, retryAfter: "5" }], controller.signal),
-      /cancelled/,
-    );
   });
 });
 
