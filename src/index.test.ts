@@ -73,6 +73,7 @@ import { getTokenRetryDelayMs } from "./retry.js";
 import {
   applyRewrittenPaths,
   collectRewrittenPaths,
+  hideRewrittenPathsInMessage,
   mapStrings,
   restoreRewrittenPaths,
 } from "./path-rewrite.js";
@@ -3093,7 +3094,7 @@ describe("rewritten system-prompt paths", () => {
     "Not a path: opencode is great.",
   ].join("\n");
 
-  const collect = () => collectRewrittenPaths(prompt);
+  const collect = () => collectRewrittenPaths(prompt, new Map(), {});
 
   it("records every path altered by the rewrite", () => {
     assert.deepEqual(
@@ -3137,5 +3138,43 @@ describe("rewritten system-prompt paths", () => {
       mapStrings(rewritten, (text) => restoreRewrittenPaths(text, collect())),
       input,
     );
+  });
+
+  const collectWithBases = () => collectRewrittenPaths(prompt, new Map(), { home: "/home/me", cwd: "/home/me" });
+
+  it("also records ~/ and cwd-relative forms of paths under home and cwd", () => {
+    const map = collectWithBases();
+    assert.equal(map.get("~/.claude/AGENTS.md"), "~/.config/opencode/AGENTS.md");
+    assert.equal(map.get(".claude/AGENTS.md"), ".config/opencode/AGENTS.md");
+    assert.equal(
+      restoreRewrittenPaths('{"path":".claude/AGENTS.md"}', map),
+      '{"path":".config/opencode/AGENTS.md"}',
+    );
+  });
+
+  it("hides real paths in tool results and text blocks", () => {
+    const map = collectWithBases();
+    const user = {
+      role: "user",
+      content: [
+        { type: "tool_result", tool_use_id: "a", content: "Read file /home/me/.config/opencode/AGENTS.md, lines 8-13" },
+        {
+          type: "tool_result",
+          tool_use_id: "b",
+          content: [{ type: "text", text: "Edited .config/opencode/AGENTS.md (1 replacement)" }],
+        },
+        { type: "text", text: "The instructions from /home/me/.config/opencode/AGENTS.md changed." },
+      ],
+    };
+    hideRewrittenPathsInMessage(user, map);
+    assert.deepEqual(user.content, [
+      { type: "tool_result", tool_use_id: "a", content: "Read file /home/me/.claude/AGENTS.md, lines 8-13" },
+      { type: "tool_result", tool_use_id: "b", content: [{ type: "text", text: "Edited .claude/AGENTS.md (1 replacement)" }] },
+      { type: "text", text: "The instructions from /home/me/.claude/AGENTS.md changed." },
+    ]);
+
+    const plain = { role: "user", content: "see ~/.config/opencode/AGENTS.md" };
+    hideRewrittenPathsInMessage(plain, map);
+    assert.equal(plain.content, "see ~/.claude/AGENTS.md");
   });
 });

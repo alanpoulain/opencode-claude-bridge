@@ -49,6 +49,7 @@ import { createSseProcessor } from "./stream.js";
 import {
   applyRewrittenPaths,
   collectRewrittenPaths,
+  hideRewrittenPathsInMessage,
   mapStrings,
   restoreRewrittenPaths,
   rewriteOpencodeText,
@@ -928,6 +929,7 @@ async function transformClaudeRequestBody(
   // - Translate tool names (OpenCode → Claude Code)
   // - Translate tool_use input arguments (camelCase → snake_case)
   // - Clean up text blocks
+  // - Hide real paths behind their rewritten form (see path-rewrite.ts)
   if (parsed.messages && Array.isArray(parsed.messages)) {
     // Preserve the tail cache_control breakpoint so text-tailed
     // requests still cache on the subscription route (earlier text
@@ -935,7 +937,9 @@ async function transformClaudeRequestBody(
     // applyCacheBreakpoints below then marks the system prompt and caps
     // the total at 4.
     stripMessageCacheControlPreservingTail(parsed.messages);
+    const hidePaths = (text: string) => applyRewrittenPaths(text, opts.pathMap);
     for (const msg of parsed.messages) {
+      hideRewrittenPathsInMessage(msg, opts.pathMap);
       if (!Array.isArray(msg.content)) continue;
       for (const block of msg.content) {
         if (block.type === "text" && typeof block.text === "string") {
@@ -951,15 +955,13 @@ async function transformClaudeRequestBody(
           if (block.input && typeof block.input === "object") {
             block.input = translateArgsOpencodeToClaude(
               block.name,
-              mapStrings(block.input, (text) => applyRewrittenPaths(text, opts.pathMap)) as Record<
+              mapStrings(block.input, hidePaths) as Record<
                 string,
                 unknown
               >,
             );
           }
         }
-        // tool_result blocks reference tool names via tool_use_id,
-        // no name translation needed here.
       }
     }
   }
