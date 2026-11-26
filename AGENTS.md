@@ -15,9 +15,27 @@
   (`writeBackClaudeCredentials`, compare-and-swap on the spent token) or the
   CLI is left holding a dead token. The macOS Keychain write goes through
   `security -i` on stdin (`-X` hex) so the secret never appears in argv.
-- Prompt-cache markers are capped at 4 by `applyCacheBreakpoints` (last
-  system block always marked, earliest markers dropped first) — never strip
-  them wholesale, which silently disables caching.
+- `resolveAccessToken` (inside `setup`) never takes over API-key traffic: an
+  `env` connection, a non-OAuth stored credential, or an `x-api-key` header
+  without a Bearer means passthrough. The Claude CLI token is only a fallback
+  when no connection and no API key exist.
+- Only HTTPS `anthropic.com` hosts (or an explicit HTTPS/loopback
+  `ANTHROPIC_BASE_URL`) are rewritten — `isAnthropicApiUrl` is strict to stop
+  suffix spoofing and HTTP token downgrade.
+- The Claude prefix is registered on every kind in `V2_SYSTEM_HOOKS`
+  (`context`, `compaction`, `generate`, `title`) — OpenCode dispatches each
+  request kind to its own hook — and only applies in OAuth mode.
+- `setup` comes from `createOpenCodeClaudeBridgeV2(deps)`; tests inject
+  keychain, OAuth and profile dependencies through `deps` instead of touching
+  the real Keychain or network.
+- Failed OAuth API responses are logged to stderr and appended to
+  `$XDG_DATA_HOME/opencode/log/claude-bridge-api-errors.log` from the
+  `http.response` hook (after the one-shot 401 retry with the CLI token).
+- Prompt-cache markers: `stripMessageCacheControlPreservingTail` drops
+  OpenCode's earlier message-text markers but keeps the tail one, then
+  `applyCacheBreakpoints` pins the system prompt and caps the total at 4
+  (earliest dropped first) — never strip them wholesale, which silently
+  disables caching.
 - The outbound system prompt mirrors Claude Code's layout (`tys` in the
   2.1.319 binary): billing header (no cache), identity line as its own block
   (cached), then everything else joined with `"\n"` in one block (cached).
