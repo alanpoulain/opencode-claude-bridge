@@ -3,8 +3,11 @@
  * included (/tmp/opencode → /tmp/claude, ~/.config/opencode → ~/.claude).
  * Those rewritten paths don't exist on disk, so every path the rewrite
  * touched is recorded and restored in the model's tool inputs, and the
- * reverse is applied to tool inputs replayed in the history.
+ * reverse is applied to the history (tool inputs, tool results and text)
+ * so real paths never reach the model.
  */
+
+import { homedir } from "node:os";
 
 /** Rewritten path → original path. */
 export type PathMap = Map<string, string>;
@@ -18,15 +21,43 @@ export function rewriteOpencodeText(text: string): string {
     .replace(/opencode/gi, "claude");
 }
 
-/** Record every path in `text` that rewriteOpencodeText alters. */
-export function collectRewrittenPaths(text: string, into: PathMap = new Map()): PathMap {
+/**
+ * Record every path in `text` that rewriteOpencodeText alters. Absolute paths
+ * under the home directory or `cwd` are also recorded in their `~/` and
+ * relative forms, since tool output (e.g. edit titles) often uses those.
+ */
+export function collectRewrittenPaths(
+  text: string,
+  into: PathMap = new Map(),
+  bases: { home?: string; cwd?: string } = { home: homedir(), cwd: process.cwd() },
+): PathMap {
   for (const match of text.matchAll(PATH_TOKEN)) {
     const original = match[0].replace(/[.:]+$/, "");
     if (!/opencode/i.test(original)) continue;
     const rewritten = rewriteOpencodeText(original);
-    if (rewritten !== original) into.set(rewritten, original);
+    if (rewritten === original) continue;
+    into.set(rewritten, original);
+    for (const [from, to] of shortForms(original, rewritten, bases)) into.set(to, from);
   }
   return into;
+}
+
+function shortForms(
+  original: string,
+  rewritten: string,
+  { home, cwd }: { home?: string; cwd?: string },
+): Array<[original: string, rewritten: string]> {
+  const forms: Array<[string, string]> = [];
+  const strip = (base: string | undefined, prefix: string) => {
+    if (!base) return;
+    const dir = base.endsWith("/") ? base : `${base}/`;
+    if (original.startsWith(dir) && rewritten.startsWith(dir)) {
+      forms.push([prefix + original.slice(dir.length), prefix + rewritten.slice(dir.length)]);
+    }
+  };
+  strip(home, "~/");
+  strip(cwd, "");
+  return forms;
 }
 
 /**
@@ -53,6 +84,34 @@ export function restoreRewrittenPaths(text: string, map: PathMap): string {
 /** Original → rewritten, for tool inputs replayed in the history. */
 export function applyRewrittenPaths(text: string, map: PathMap): string {
   return replacePaths(text, [...map.entries()].map(([rewritten, original]) => [original, rewritten]));
+}
+
+/**
+ * Original → rewritten in a message's text and tool_result content, in place,
+ * so file contents, tool titles and injected reminders don't leak real paths.
+ * tool_use inputs are handled by the caller alongside argument translation.
+ */
+export function hideRewrittenPathsInMessage(msg: { content?: unknown }, map: PathMap): void {
+  if (map.size === 0) return;
+  const hide = (text: string) => applyRewrittenPaths(text, map);
+  if (typeof msg.content === "string") {
+    msg.content = hide(msg.content);
+    return;
+  }
+  if (!Array.isArray(msg.content)) return;
+  for (const block of msg.content) {
+    if (block?.type === "text" && typeof block.text === "string") {
+      block.text = hide(block.text);
+    } else if (block?.type === "tool_result") {
+      if (typeof block.content === "string") {
+        block.content = hide(block.content);
+      } else if (Array.isArray(block.content)) {
+        for (const part of block.content) {
+          if (part?.type === "text" && typeof part.text === "string") part.text = hide(part.text);
+        }
+      }
+    }
+  }
 }
 
 /** Apply `rewrite` to every string nested in a JSON-like value. */
