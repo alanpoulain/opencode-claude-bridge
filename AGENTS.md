@@ -8,6 +8,10 @@
   removed; OpenCode 1.x users stay on the 1.11.x releases. API 429/529
   responses are left to opencode's own retry loop; only the token endpoint
   is retried (`src/retry.ts`).
+- The token endpoint gets JSON, like Claude Code, not form-urlencoded, and
+  the code exchange must include `state` (`buildCodeExchangeBody`); leaving
+  out `state` is what returns `400 Invalid request format`. Never log token
+  request bodies: refresh tokens are single-use secrets.
 - Never rotate Claude refresh tokens outside the integration `refresh`
   callback — they are single-use and only that callback's result is persisted.
   `getClaudeTokens()` is read-only. Whenever the callback spends the Claude

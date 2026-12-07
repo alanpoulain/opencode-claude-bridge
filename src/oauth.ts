@@ -1,9 +1,6 @@
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, appendFileSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
-import { dirname, join } from "node:path";
 import {
   CLIENT_ID,
   CLIENT_SECRET,
@@ -14,22 +11,6 @@ import {
 } from "./constants.js";
 import { RETRYABLE_STATUSES, getTokenRetryDelayMs } from "./retry.js";
 import { getUserAgent } from "./cli-version.js";
-
-/** Write debug info for token endpoint requests/responses to a file. */
-function logTokenDebug(label: string, data: string): void {
-  try {
-    const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
-    const logPath = join(dataHome, "opencode", "log", "claude-bridge-oauth-debug.log");
-    mkdirSync(dirname(logPath), { recursive: true });
-    appendFileSync(
-      logPath,
-      `[${new Date().toISOString()}] ${label}\n${data}\n\n`,
-      { encoding: "utf8", mode: 0o600 },
-    );
-  } catch {
-    // Debug logging must never break the auth flow.
-  }
-}
 
 export interface OAuthTokens {
   access: string;
@@ -116,7 +97,7 @@ export function buildTokenCurlArgs(payload: string): string[] {
     "POST",
     TOKEN_URL,
     "-H",
-    "Content-Type: application/x-www-form-urlencoded",
+    "Content-Type: application/json",
     "-H",
     `User-Agent: ${getUserAgent()}`,
     "-d",
@@ -128,27 +109,14 @@ export function buildTokenCurlArgs(payload: string): string[] {
  * curl-based token exchange to avoid Bun/runtime fetch injecting
  * forbidden headers (Origin, Referer, Sec-Fetch-*) that trigger 429s.
  *
- * OAuth 2.0 token endpoints (RFC 6749) require
- * `application/x-www-form-urlencoded`, not JSON. Anthropic's token endpoint
- * returns `400 Invalid request format` when it receives JSON.
+ * The body is JSON, like Claude Code sends it. The `400 Invalid request
+ * format` on code exchange came from the missing `state`, not from JSON.
  */
 function curlPost(
   body: Record<string, string>,
   retries = 3,
 ): { status: number; body: string } {
-  const payload = Object.entries(body)
-    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
-    .join("&");
-
-  // Debug: log the request being sent (redacting secrets)
-  const redacted = Object.entries(body)
-    .map(([k, v]) =>
-      k.toLowerCase().includes("secret") || k.toLowerCase().includes("code")
-        ? `${k}=***REDACTED***`
-        : `${k}=${encodeURIComponent(v)}`,
-    )
-    .join("&");
-  logTokenDebug("token request", `POST ${TOKEN_URL}\n${redacted}`);
+  const payload = JSON.stringify(body);
 
   for (let attempt = 0; attempt < retries; attempt++) {
     let retryDelayMs: number;
@@ -166,14 +134,6 @@ function curlPost(
       const parts = result.split("\n__HTTP_STATUS__");
       const status = parseInt(parts[parts.length - 1], 10);
       const responseBody = parts.slice(0, -1).join("\n__HTTP_STATUS__");
-
-      // Debug: log the full response body on non-200
-      if (status !== 200) {
-        logTokenDebug(
-          "token response",
-          `HTTP ${status}\n${responseBody.slice(0, 2000)}`,
-        );
-      }
 
       if (!RETRYABLE_STATUSES.has(status) || attempt === retries - 1) {
         return { status, body: responseBody };
@@ -471,14 +431,14 @@ export function parseAuthCode(raw: string): { code: string; state?: string } {
   return { code: text.trim(), state };
 }
 
-export function exchangeCodeForTokens(
+export function buildCodeExchangeBody(
   code: string,
   verifier: string,
   options?: {
     redirectUri?: string;
     state?: string;
   },
-): OAuthTokens {
+): Record<string, string> {
   // If the raw code was passed directly with a #state fragment
   let resolvedCode = code;
   let resolvedState = options?.state;
@@ -503,8 +463,18 @@ export function exchangeCodeForTokens(
     payload.state = resolvedState;
   }
   if (CLIENT_SECRET) payload.client_secret = CLIENT_SECRET;
+  return payload;
+}
 
-  const { status, body } = curlPost(payload);
+export function exchangeCodeForTokens(
+  code: string,
+  verifier: string,
+  options?: {
+    redirectUri?: string;
+    state?: string;
+  },
+): OAuthTokens {
+  const { status, body } = curlPost(buildCodeExchangeBody(code, verifier, options));
   return parseTokenResponse(status, body, "Token exchange");
 }
 

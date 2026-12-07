@@ -22,6 +22,7 @@ import {
   shouldUseClaudeToolSchemas,
 } from "./claude-tools.js";
 import {
+  buildCodeExchangeBody,
   buildTokenCurlArgs,
   extractOAuthErrorDetail,
   parseOAuthRedirect,
@@ -231,17 +232,30 @@ describe("OAuth error parsing", () => {
 });
 
 describe("OAuth token endpoint request format", () => {
-  it("buildTokenCurlArgs uses x-www-form-urlencoded content type", () => {
-    const args = buildTokenCurlArgs("grant_type=authorization_code&code=abc");
-    const contentTypeIndex = args.indexOf("Content-Type: application/x-www-form-urlencoded");
-    assert.ok(contentTypeIndex !== -1, "Content-Type header should be x-www-form-urlencoded");
-    assert.ok(!args.includes("application/json"), "Content-Type must not be application/json");
+  it("buildTokenCurlArgs sends JSON like Claude Code", () => {
+    const payload = '{"grant_type":"refresh_token","refresh_token":"abc"}';
+    const args = buildTokenCurlArgs(payload);
+    assert.ok(args.includes("Content-Type: application/json"));
+    assert.ok(!args.includes("Content-Type: application/x-www-form-urlencoded"));
+    assert.equal(args[args.indexOf("-d") + 1], payload);
   });
 
-  it("curlPost body is form-encoded, not JSON", () => {
-    const args = buildTokenCurlArgs("grant_type=refresh_token&refresh_token=abc&client_id=xyz");
-    assert.ok(args.includes("grant_type=refresh_token&refresh_token=abc&client_id=xyz"));
-    assert.ok(!args.includes('{"grant_type"'), "body must not be JSON");
+  it("buildCodeExchangeBody sends the OAuth state", () => {
+    const body = buildCodeExchangeBody("abc", "v-pkce", {
+      redirectUri: "http://localhost:1/callback",
+      state: "s1",
+    });
+    assert.equal(body.grant_type, "authorization_code");
+    assert.equal(body.code, "abc");
+    assert.equal(body.code_verifier, "v-pkce");
+    assert.equal(body.redirect_uri, "http://localhost:1/callback");
+    assert.equal(body.state, "s1");
+  });
+
+  it("buildCodeExchangeBody takes the state from a pasted code#state", () => {
+    const body = buildCodeExchangeBody("abc#s2", "v-pkce", { state: "s1" });
+    assert.equal(body.code, "abc");
+    assert.equal(body.state, "s2");
   });
 });
 
