@@ -14,7 +14,10 @@
   request bodies: refresh tokens are single-use secrets.
 - Never rotate Claude refresh tokens outside the integration `refresh`
   callback — they are single-use and only that callback's result is persisted.
-  `getClaudeTokens()` is read-only. Whenever the callback spends the Claude
+  `getClaudeTokens()` is read-only. `invalid_grant` is permanent (token spent
+  or revoked): when every refresh layer gets it, `refreshCredentialLayered`
+  throws `REFRESH_TOKEN_DEAD_MESSAGE` telling the user to `claude login` or
+  reconnect, instead of the raw token-endpoint error. Whenever the callback spends the Claude
   CLI's refresh token, the rotation must be written back to the CLI store
   (`writeBackClaudeCredentials`, compare-and-swap on the spent token) or the
   CLI is left holding a dead token. The macOS Keychain write goes through

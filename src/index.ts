@@ -505,7 +505,7 @@ export function refreshCredentialLayered(
     try {
       fresh = deps.refresh(token);
     } catch (err) {
-      errors.push(String(err));
+      errors.push(err instanceof Error ? err.message : String(err));
       // The CLI or another OpenCode may have just rotated this token; adopt
       // its result rather than failing.
       const again = readCli();
@@ -520,9 +520,21 @@ export function refreshCredentialLayered(
     return fresh;
   }
 
+  if (errors.length > 0 && errors.every((e) => INVALID_GRANT.test(e))) {
+    throw new Error(REFRESH_TOKEN_DEAD_MESSAGE);
+  }
   if (errors.length > 0) throw new Error(errors[errors.length - 1]);
   return null;
 }
+
+const INVALID_GRANT = /\binvalid_grant\b/;
+
+/**
+ * `invalid_grant` is permanent: the refresh token was already spent or was
+ * revoked, so retrying it can never succeed — only new tokens can.
+ */
+export const REFRESH_TOKEN_DEAD_MESSAGE =
+  "Claude OAuth refresh token is no longer valid (invalid_grant: already used or revoked). Run `claude login` or reconnect 'Claude Pro / Max (OAuth)'.";
 
 /** Build deduplicated beta flags string. */
 export function buildBetaFlags(existing: string): string {

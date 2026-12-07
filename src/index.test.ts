@@ -58,6 +58,7 @@ import {
   collapseSystemBlocks,
   mergeSystemBlocks,
   refreshCredentialLayered,
+  REFRESH_TOKEN_DEAD_MESSAGE,
   replaceRevokedToken,
   retryUnauthorizedWithCliToken,
   withKeychainHint,
@@ -2573,7 +2574,34 @@ describe("refreshCredentialLayered", () => {
         throw new Error(`failed ${token}`);
       },
     });
-    assert.throws(() => refreshCredentialLayered({ refresh: "stored-r" }, h.deps), /failed cli-r/);
+    assert.throws(
+      () => refreshCredentialLayered({ refresh: "stored-r" }, h.deps),
+      (err: Error) => err.message === "failed cli-r",
+    );
+  });
+
+  it("explains a dead refresh token when every layer answers invalid_grant", () => {
+    const h = harness({
+      cli: [cliTokens("cli-r", Date.now() - 1)],
+      refresh: () => {
+        throw new Error("Token refresh failed (400): invalid_grant");
+      },
+    });
+    assert.throws(
+      () => refreshCredentialLayered({ refresh: "stored-r" }, h.deps),
+      (err: Error) => err.message === REFRESH_TOKEN_DEAD_MESSAGE,
+    );
+    assert.deepEqual(h.refreshed, ["stored-r", "cli-r"]);
+  });
+
+  it("keeps the last error when only some layers answer invalid_grant", () => {
+    const h = harness({
+      cli: [cliTokens("cli-r", Date.now() - 1)],
+      refresh: (token) => {
+        throw new Error(token === "stored-r" ? "Token refresh failed (400): invalid_grant" : "network down");
+      },
+    });
+    assert.throws(() => refreshCredentialLayered({ refresh: "stored-r" }, h.deps), /network down/);
   });
 
   it("returns null when there is nothing to refresh with", () => {
